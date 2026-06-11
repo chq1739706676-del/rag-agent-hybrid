@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.venv/
+venv/
+env/
+
+# macOS
+.DS_Store
+
+# Vector store / ingested data
+db/
+
+# Ingest logs
+logs/
+
+# Source documents — keep the demo test.pdf tracked, ignore everything else
+# (drop your own files here without polluting commits)
+source_documents/*
+!source_documents/.gitkeep
+!source_documents/test.pdf
+
+# IDE
+.idea/
+.vscode/
+
+# Env files
+.env
+.env.local
