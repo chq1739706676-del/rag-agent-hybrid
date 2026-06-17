@@ -12,7 +12,7 @@ else
   echo "[entrypoint] skipping ingest (no source documents or db/ already exists)"
 fi
 
-python3 /app/api.py &
+python3 /app/main.py &
 API_PID=$!
 
 # Wait for the API to be ready before starting the UI

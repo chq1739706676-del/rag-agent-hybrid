@@ -3,10 +3,7 @@ import os
 import requests
 import streamlit as st
 
-MODELS = {
-    "MiMo": ["mimo-v2.5", "mimo-v2.5-pro"],
-    "DeepSeek": ["deepseek-v4-flash", "deepseek-v4-pro"],
-}
+st.set_page_config(page_title="rag-agent-hybrid", page_icon="🦙", layout="wide")
 
 API_URL = os.getenv("API_URL", "http://localhost:5001")
 
@@ -15,7 +12,24 @@ SUPPORTED_EXTS = [
     "html", "pptx", "ppt", "epub", "odt", "eml", "enex", "msg",
 ]
 
-st.set_page_config(page_title="rag-agent-hybrid", page_icon="🦙", layout="wide")
+
+@st.cache_data(ttl=60)
+def fetch_models() -> dict[str, list[str]]:
+    """从后端 /models 接口获取供应商及模型列表，缓存 60 秒。"""
+    try:
+        resp = requests.get(f"{API_URL}/models", timeout=5)
+        resp.raise_for_status()
+        return resp.json().get("models", {})
+    except Exception:
+        return {}
+
+
+MODELS = fetch_models()
+if not MODELS:
+    MODELS = {
+        "MiMo": ["mimo-v2.5", "mimo-v2.5-pro"],
+        "DeepSeek": ["deepseek-v4-flash", "deepseek-v4-pro"],
+    }
 
 st.markdown(
     """
@@ -92,10 +106,10 @@ def parse_sse(response):
         if content == "[DONE]":
             break
         if content.startswith("[SOURCES]"):
-            import ast
+            import json
             try:
-                docs = ast.literal_eval(content[9:])
-            except:
+                docs = json.loads(content[9:])
+            except Exception:
                 docs = []
         else:
             yield content, docs
@@ -110,7 +124,9 @@ def api_chat_stream(query: str, provider: str, model: str, thread_id: str):
 
 
 def api_summarize(provider: str, model: str , file: str | None = None):
-    body = {"file": file , "provider":provider , "model":model} if file else {}
+    body = {"provider": provider, "model": model}
+    if file:
+        body["file"] = file
     return requests.post(f"{API_URL}/summarize", json=body, timeout=600).json()
 
 
@@ -210,7 +226,7 @@ with st.sidebar:
 
     h = api_health()
     if h:
-        st.success(f"✅ API 在线 — `{h.get('model','?')}`")
+        st.success(f"✅ API 在线 — `{provider}/{model}`")
     else:
         st.error(f"❌ API 无法访问 {API_URL}")
         if st.button("🔄 重新检查", use_container_width=True, key="recheck_health"):
@@ -363,6 +379,7 @@ if col_undo.button(
         st.session_state.messages.pop()
     st.rerun()
 
+
 if col_clear.button(
     "🗑️ 清空",
     use_container_width=True,
@@ -370,4 +387,4 @@ if col_clear.button(
     help="清空聊天记录",
 ):
     st.session_state.messages = []
-    st.rerun()
+    st.rer

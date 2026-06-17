@@ -17,13 +17,13 @@ ingest:  ## Embed everything under source_documents/ into Chroma (db/)
 	$(PY) ingest.py
 
 api:  ## Run the API on :5001
-	$(PY) api.py
+	$(PY) main.py
 
 ui:  ## Run the Streamlit chat UI on :8501
 	$(STREAM) run ui/streamlit_app.py
 
 run:  ## Run API in the background and Streamlit in the foreground
-	$(PY) api.py & echo $$! > .api.pid; \
+	$(PY) main.py & echo $$! > .api.pid; \
 	trap 'kill $$(cat .api.pid) 2>/dev/null; rm -f .api.pid' EXIT INT TERM; \
 	sleep 2; \
 	$(STREAM) run ui/streamlit_app.py

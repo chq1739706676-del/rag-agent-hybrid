@@ -7,12 +7,19 @@ from typing import List
 from multiprocessing import Pool
 from tqdm import tqdm
 
-# 设置日志记录
-log_directory = 'logs'  # 这将在当前工作目录中创建或使用一个名为“logs”的目录。
-os.makedirs(log_directory, exist_ok=True)   #递归创建log_directory目录，如果已经存在会顺延下去不报错
-log_filename = datetime.now().strftime('%Y-%m-%d') + '_ingest.log'  #定义日志名字：方式为当前的年月日_ingest.log
-#日志基础配置：名字为日志路径与日志名字拼起来，级别INFO不知道啥意思，format似乎是决定输出格式，格式为当前时间-日志级别-消息内容
-logging.basicConfig(filename=os.path.join(log_directory, log_filename), level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+# 日志配置延迟到 main() 中执行，避免 import 时产生副作用
+log_directory = 'logs'
+log_filename = datetime.now().strftime('%Y-%m-%d') + '_ingest.log'
+
+
+def _setup_logging():
+    """配置日志，仅在直接运行 ingest.py 时调用。"""
+    os.makedirs(log_directory, exist_ok=True)
+    logging.basicConfig(
+        filename=os.path.join(log_directory, log_filename),
+        level=logging.INFO,
+        format='%(asctime)s - %(levelname)s - %(message)s',
+    )
 
 # RAG管道设置，这些代码加载了项目RAG能读取到的各种各样文本的读取模块
 from langchain_community.document_loaders import (
@@ -29,18 +36,15 @@ from langchain_community.document_loaders import (
     UnstructuredWordDocumentLoader, #用来读取Word文档
 )
 
-from langchain_text_splitters import RecursiveCharacterTextSplitter  #文本切分模块，决定切分片段有多少token
 from langchain_chroma import Chroma   #本地向量数据库，本能部署，无需使用mysql等数据库就能存储
 from langchain_huggingface import HuggingFaceEmbeddings  #向量转换器，讲切分好的文本转成向量
 from langchain_core.documents import Document    #存储数据的结构体格式
 
 
-#加载环境变量
-persist_directory = os.environ.get('PERSIST_DIRECTORY', 'db')   #向量数据库存入PERSIST_DIRECTORY路径，没有就存入db
-source_directory = os.environ.get('SOURCE_DIRECTORY', 'source_documents') #原始文本村存入SOURCE_DIRECTORY，没有就存入source_documents
-embeddings_model_name = os.environ.get('EMBEDDINGS_MODEL_NAME', 'all-MiniLM-L6-v2')#嵌入模型名称，没有就设置为all-MiniLM-L6-v2
-chunk_size = 500   #将文本切分为大小为chunk_size的块
-chunk_overlap = 50  #两块文本之间有chunk_overlap大小的重叠部分
+import config
+persist_directory = config.PERSIST_DIRECTORY
+source_directory = config.SOURCE_DIRECTORY
+embeddings_model_name = config.EMBEDDINGS_MODEL_NAME
 
 # 自定义文档加载器，总体来说就是加载文件，然后将内容以Document格式返回，邮件模式最容易出问题，因此单独弄一个类继承基类
 class MyElmLoader(UnstructuredEmailLoader): #定义一个加载器，继承了UnstructuredEmailLoader，这个类可用于读取邮件
@@ -90,7 +94,9 @@ def load_single_document(file_path: str) -> List[Document]:   ########### 一个
 
     raise ValueError(f"Unsupported file extension '{ext}'")     #如果到这了，说明前面失败了，返回不支持扩展类型
 
-def load_documents(source_dir: str, ignored_files: List[str] = []) -> List[Document]:
+def load_documents(source_dir: str, ignored_files: List[str] | None = None) -> List[Document]:
+    if ignored_files is None:
+        ignored_files = []
     all_files = []
     for ext in LOADER_MAPPING:  #将该路径的所有子目录中某后缀格式的文件全部提取出来，那为什么要提取所有LOADER_MAPPING的格式额？
         all_files.extend(
@@ -109,17 +115,33 @@ def load_documents(source_dir: str, ignored_files: List[str] = []) -> List[Docum
     logging.info(f"Successfully loaded {len(results)} documents.")  #日志显示进度
     return results  #返回解析文件结果，有一个疑问，这个函数的作用是，当传入多个文件时，一次将所有文件通过load_single_document去加载么？
 
-def process_documents(ignored_files: List[str] = []) -> List[Document]:     #########— 文本怎么被切割成片段
-    logging.info(f"Starting document processing from {source_directory}") # 日志显示开始处理原始文本
-    documents = load_documents(source_directory, ignored_files) #将原始文本处理成Document格式返回
-    if not documents:   #如果没有文件，日志提示没有文件
+def process_documents(ignored_files: List[str] | None = None) -> tuple[List[Document], dict]:
+    """Split documents into small chunks (for embedding) and large chunks (for context).
+
+    Returns:
+        (small_chunks, parent_store) where parent_store maps parent_id -> large chunk content.
+    """
+    if ignored_files is None:
+        ignored_files = []
+    logging.info(f"Starting document processing from {source_directory}")
+    documents = load_documents(source_directory, ignored_files)
+    if not documents:
         logging.info("No new documents were found to load.")
-        return
-    logging.info(f"Loaded {len(documents)} new documents from {source_directory}") #日志显示加载len()个新文件
-    text_splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)#创建text_splitter实例
-    texts = text_splitter.split_documents(documents)#切分文件，切分结果给texts
-    logging.info(f"Split into {len(texts)} chunks of text (max {chunk_size} tokens each).")#日志打印切分结果
-    return texts    #返回切分结果
+        return [], {}
+    logging.info(f"Loaded {len(documents)} new documents from {source_directory}")
+
+    from app.utils import dual_chunk_document
+
+    small_chunks, parent_store = dual_chunk_document(
+        documents,
+        small_size=config.SMALL_CHUNK_SIZE,
+        small_overlap=config.SMALL_CHUNK_OVERLAP,
+        large_size=config.LARGE_CHUNK_SIZE,
+        large_overlap=config.LARGE_CHUNK_OVERLAP,
+    )
+
+    logging.info(f"Split into {len(small_chunks)} small chunks, {len(parent_store)} parent chunks")
+    return small_chunks, parent_store
 
 def does_vectorstore_exist(persist_directory: str) -> bool:
     """
@@ -136,6 +158,7 @@ def does_vectorstore_exist(persist_directory: str) -> bool:
     return False    #数据库完好返回True，否则返回false
 
 def main():         #########整个流程串起来：读文件 → 切割 → 生成向量 → 存入 Chroma
+    _setup_logging()
     embeddings = HuggingFaceEmbeddings(model_name=embeddings_model_name) #创建HuggingFaceEmbeddings类的实例实现文本 -> 向量
 
     if does_vectorstore_exist(persist_directory):   #如果向量库完好
@@ -143,18 +166,23 @@ def main():         #########整个流程串起来：读文件 → 切割 → �
         #创建数据库实例db，路径为persist_directory，嵌入向量模型为embeddings，第三个可能是数据库存放文件夹？不太清楚
         db = Chroma(persist_directory=persist_directory, embedding_function=embeddings)
         collection = db.get() #将数据库中数据全部取出
-        texts = process_documents([metadata['source'] for metadata in collection['metadatas']])#似乎是指定某些数据不切分直接忽视？？？
+        small_chunks, parent_store = process_documents([metadata['source'] for metadata in collection['metadatas']])
         print(f"Creating embeddings. May take some minutes...")
-        db.add_documents(texts) #将切分数据添加进数据库
+        if small_chunks:
+            db.add_documents(small_chunks)
+        from app.retrieval.chunk_store import merge_parent_chunks
+        merge_parent_chunks(parent_store)
     else:   #数据库不对，创建数据库
         print("Creating new vectorstore")
-        texts = process_documents() #没有忽视的文件，全部切分
+        small_chunks, parent_store = process_documents()
         print(f"Creating embeddings. May take some minutes...")
-        db = Chroma.from_documents(texts, embeddings, persist_directory=persist_directory)#将元数据与向量存入Chroma数据库
+        db = Chroma.from_documents(small_chunks, embeddings, persist_directory=persist_directory)
+        from app.retrieval.chunk_store import save_parent_chunks
+        save_parent_chunks(parent_store)
     db.persist() #强制落盘保存
     db = None   #清空数据内存
 
-    print(f"Ingestion complete! You can now run `make api` (or python api.py) to query your documents")
+    print(f"Ingestion complete! You can now run `python main.py` to query your documents")
 
 
 if __name__ == "__main__":
